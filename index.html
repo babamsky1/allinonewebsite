@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ToolHub — AI-Powered Tools</title>
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<link rel="stylesheet" href="styles.css">
+<!-- Core utilities and configuration -->
+<script src="scripts/core.js"></script>
+<!-- Tool-specific scripts -->
+<script src="scripts/document-tools.js"></script>
+<script src="scripts/image-tools.js"></script>
+<script src="scripts/video-tools.js"></script>
+<script src="scripts/audio-tools.js"></script>
+<script src="scripts/text-tools.js"></script>
+<script src="scripts/mathlab.js"></script>
+</head>
+<body>
+
+<header class="header">
+  <div>
+    <div class="logo">⚡ ToolHub</div>
+    <div class="logo-sub">All-in-one AI tools</div>
+  </div>
+  <div class="header-right">
+    <div class="search-wrap">
+      <input type="text" id="searchInput" placeholder="Search tools…" oninput="filterTools()">
+    </div>
+    <button class="settings-btn" onclick="showPreferencesDialog()" title="Preferences">
+      ⚙️
+    </button>
+  </div>
+</header>
+
+<nav class="nav" id="nav"></nav>
+
+<main class="main" id="main">
+  <div class="stats-bar">
+    <div class="tool-count" id="toolCount"></div>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div class="empty" id="emptyState" style="display:none">
+    <div class="empty-icon">🔍</div>
+    <div style="font-family:'Syne',sans-serif;font-weight:700;font-size:20px;margin-bottom:0.5rem">No tools found</div>
+    <div>Try a different search or category</div>
+  </div>
+  <div class="panel-wrap" id="panelWrap"></div>
+</main>
+
+</body>
+</html>

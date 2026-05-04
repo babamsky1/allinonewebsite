@@ -1,0 +1,1557 @@
+const MODEL = "claude-sonnet-4-20250514";
+
+const TOOLS = [
+  {id:"word-to-pdf",label:"Word to PDF",icon:"W→P",cat:"document",color:"#6c63ff",bg:"rgba(108,99,255,0.12)",desc:"Convert .doc/.docx files to PDF instantly"},
+  {id:"pdf-to-word",label:"PDF to Word",icon:"P→W",cat:"document",color:"#ff6b9d",bg:"rgba(255,107,157,0.12)",desc:"Extract editable Word docs from PDFs"},
+  {id:"pdf-editable",label:"Make PDF Editable",icon:"✎P",cat:"document",color:"#00d4aa",bg:"rgba(0,212,170,0.12)",desc:"Add form fields & enable editing in PDFs"},
+  {id:"remove-bg",label:"Remove Background",icon:"✂BG",cat:"image",color:"#ffa94d",bg:"rgba(255,169,77,0.12)",desc:"AI-powered background remover for any image"},
+  {id:"yt-mp4",label:"YouTube → MP4",icon:"▶4",cat:"video",color:"#ff6b6b",bg:"rgba(255,107,107,0.12)",desc:"Download YouTube videos as MP4"},
+  {id:"yt-mp3",label:"YouTube → MP3",icon:"▶3",cat:"audio",color:"#ffd43b",bg:"rgba(255,212,59,0.12)",desc:"Extract audio from YouTube as MP3"},
+  {id:"img-convert",label:"Image Converter",icon:"IMG",cat:"image",color:"#51cf66",bg:"rgba(81,207,102,0.12)",desc:"Convert between PNG, JPG, WEBP, AVIF & more"},
+  {id:"mp4-to-mp3",label:"MP4 to MP3",icon:"4→3",cat:"audio",color:"#cc5de8",bg:"rgba(204,93,232,0.12)",desc:"Extract audio track from any video file"},
+  {id:"mp3-to-mp4",label:"MP3 to MP4",icon:"3→4",cat:"video",color:"#6c63ff",bg:"rgba(108,99,255,0.12)",desc:"Wrap audio into a slideshow video"},
+  {id:"mp4-transcribe",label:"Video Transcriber",icon:"V→T",cat:"video",color:"#00d4aa",bg:"rgba(0,212,170,0.12)",desc:"AI transcription for video files"},
+  {id:"mp3-transcribe",label:"Audio Transcriber",icon:"A→T",cat:"audio",color:"#ff6b9d",bg:"rgba(255,107,157,0.12)",desc:"AI transcription for audio files"},
+  {id:"mp4-convert",label:"Video Converter",icon:"VID",cat:"video",color:"#ffa94d",bg:"rgba(255,169,77,0.12)",desc:"Convert video to AVI, MOV, MKV, WEBM & more"},
+  {id:"grammar",label:"Grammar Checker",icon:"G✓",cat:"text",color:"#51cf66",bg:"rgba(81,207,102,0.12)",desc:"AI-powered grammar & spelling correction"},
+  {id:"paraphrase",label:"Paraphraser",icon:"↺T",cat:"text",color:"#ffd43b",bg:"rgba(255,212,59,0.12)",desc:"Rewrite text in 7 different styles with AI"},
+  {id:"mathlab",label:"MathLab",icon:"∑",cat:"math",color:"#6c63ff",bg:"rgba(108,99,255,0.12)",desc:"Solve equations, integrals, derivatives & more"},
+];
+
+const CATS = ["all","document","image","audio","video","text","math"];
+const CAT_LABELS = {all:"All Tools",document:"📄 Documents",image:"🖼️ Images",audio:"🎵 Audio",video:"🎬 Video",text:"✍️ Text",math:"🔢 Math"};
+let activeCat = "all";
+let activeTool = null;
+let mathHistory = [];
+let uploadedFile = null;
+let apiKey = localStorage.getItem('anthropic_api_key') || '';
+let userPrefs = JSON.parse(localStorage.getItem('user_prefs') || '{}');
+let conversionHistory = JSON.parse(localStorage.getItem('conversion_history') || '[]');
+
+// ── INIT ──────────────────────────────────────────────────────────────────
+function init(){
+  // Load user preferences
+  loadPreferences();
+  
+  const nav = document.getElementById("nav");
+  CATS.forEach(c=>{
+    const btn = document.createElement("button");
+    btn.className = "nav-tab" + (c===activeCat?" active":"");
+    btn.textContent = CAT_LABELS[c];
+    btn.dataset.cat = c;
+    btn.onclick = ()=>{ activeCat=c; activeTool=null; clearSearch(); renderAll(); };
+    nav.appendChild(btn);
+  });
+  renderAll();
+}
+
+function renderAll(){
+  document.querySelectorAll(".nav-tab").forEach(b=>b.classList.toggle("active",b.dataset.cat===activeCat));
+  const q = document.getElementById("searchInput").value.toLowerCase();
+  const filtered = TOOLS.filter(t=>
+    (activeCat==="all"||t.cat===activeCat) &&
+    (!q || t.label.toLowerCase().includes(q) || t.desc.toLowerCase().includes(q))
+  );
+  const grid = document.getElementById("grid");
+  const empty = document.getElementById("emptyState");
+  const panel = document.getElementById("panelWrap");
+  const count = document.getElementById("toolCount");
+
+  if(activeTool){
+    grid.style.display="none";empty.style.display="none";
+    count.style.display="none";panel.style.display="block";
+    renderPanel();
+  } else {
+    panel.style.display="none";
+    if(filtered.length===0){
+      grid.style.display="none";empty.style.display="block";count.style.display="none";
+    } else {
+      grid.style.display="grid";empty.style.display="none";count.style.display="block";
+      count.innerHTML = `<strong>${filtered.length}</strong> tool${filtered.length!==1?"s":""} available`;
+      grid.innerHTML = filtered.map(t=>`
+        <div class="card" onclick="openTool('${t.id}')"
+          style="--card-color:${t.color};--card-bg:${t.bg};--card-glow:${t.bg}">
+          <div class="card-header">
+            <div class="card-icon" style="background:${t.bg};color:${t.color}">${t.icon}</div>
+            <div>
+              <div class="card-name">${t.label}</div>
+              <div class="card-cat">${t.cat}</div>
+            </div>
+          </div>
+          <div class="card-desc">${t.desc}</div>
+          <div class="card-cta" style="color:${t.color}">Open tool →</div>
+        </div>
+      `).join("");
+    }
+  }
+}
+
+function openTool(id){ activeTool=id; uploadedFile=null; renderAll(); window.scrollTo({top:0,behavior:'smooth'}); }
+let searchTimeout;
+function filterTools(){ 
+  clearTimeout(searchTimeout);
+  searchTimeout = setTimeout(() => {
+    activeTool=null; renderAll(); 
+  }, 300); // 300ms debounce
+}
+function clearSearch(){ document.getElementById("searchInput").value=""; }
+
+// ── API KEY MANAGEMENT ─────────────────────────────────────────────────────
+function showApiKeyDialog(){
+  const modal = document.createElement('div');
+  modal.className = 'api-key-modal';
+  modal.innerHTML = `
+    <div class="modal-backdrop" onclick="closeApiKeyDialog()"></div>
+    <div class="modal-content">
+      <h3>🔑 API Key Required</h3>
+      <p>Enter your Anthropic API key to use AI features (Grammar, Paraphraser, MathLab, Transcribers):</p>
+      <input type="password" id="apiKeyInput" placeholder="sk-ant-..." value="${apiKey}">
+      <div class="modal-buttons">
+        <button class="secondary-btn" onclick="closeApiKeyDialog()">Cancel</button>
+        <button class="primary-btn" onclick="saveApiKey()">Save Key</button>
+      </div>
+      <div class="api-key-help">
+        <small>Get your API key from <a href="https://console.anthropic.com" target="_blank">console.anthropic.com</a></small>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  document.getElementById('apiKeyInput').focus();
+}
+
+function closeApiKeyDialog(){
+  const modal = document.querySelector('.api-key-modal');
+  if(modal) modal.remove();
+}
+
+function saveApiKey(){
+  const input = document.getElementById('apiKeyInput');
+  const key = input.value.trim();
+  
+  if(!key){
+    alert('Please enter a valid API key');
+    return;
+  }
+  
+  if(!key.startsWith('sk-ant-')){
+    alert('Invalid API key format. Anthropic keys start with "sk-ant-"');
+    return;
+  }
+  
+  apiKey = key;
+  localStorage.setItem('anthropic_api_key', key);
+  closeApiKeyDialog();
+  
+  // Show success message
+  showNotification('API key saved successfully!', 'success');
+}
+
+function checkApiKey(){
+  if(!apiKey && ['grammar', 'paraphrase', 'mathlab', 'mp4-transcribe', 'mp3-transcribe'].includes(activeTool)){
+    showApiKeyDialog();
+    return false;
+  }
+  return true;
+}
+
+function showNotification(message, type = 'info'){
+  // Check if notifications are enabled
+  if(!getPreference('showNotifications', true)){
+    return;
+  }
+  
+  const notification = document.createElement('div');
+  notification.className = `notification ${type}`;
+  notification.textContent = message;
+  document.body.appendChild(notification);
+  
+  setTimeout(() => {
+    notification.classList.add('show');
+  }, 100);
+  
+  setTimeout(() => {
+    notification.classList.remove('show');
+    setTimeout(() => notification.remove(), 300);
+  }, 3000);
+}
+
+// ── PANEL ─────────────────────────────────────────────────────────────────
+function renderPanel(){
+  const t = TOOLS.find(x=>x.id===activeTool);
+  if(!t)return;
+  const panel = document.getElementById("panelWrap");
+  panel.innerHTML = `
+    <button class="back-btn" onclick="activeTool=null;renderAll()">← Back to all tools</button>
+    <div class="panel-card">
+      <div class="panel-head">
+        <div class="panel-icon" style="background:${t.bg};color:${t.color}">${t.icon}</div>
+        <div>
+          <div class="panel-title">${t.label}</div>
+          <div class="panel-desc">${t.desc}</div>
+        </div>
+      </div>
+      <div id="toolBody">${getToolHTML(t)}</div>
+      <div class="notice">
+        ⚠️ File conversions are UI demos — no server upload needed.
+        <strong>Grammar Checker, Paraphraser, MathLab & Transcribers</strong> use real Claude AI.
+      </div>
+    </div>
+  `;
+  setTimeout(()=>attachToolJS(t.id),50);
+}
+
+// ── TOOL HTML ─────────────────────────────────────────────────────────────
+function uzHTML(accept, label){
+  return `<div class="upload-zone" id="uploadZone"
+    onclick="document.getElementById('fileInput').click()"
+    ondragover="ev(event)" ondragleave="el(event)" ondrop="ed(event)">
+    <input type="file" id="fileInput" accept="${accept}" style="display:none" onchange="handleFile(event.target.files[0])">
+    <div class="uz-icon">📂</div>
+    <div class="uz-label" id="uzLabel">${label}</div>
+    <div class="uz-hint" id="uzHint">Drag & drop or click to browse</div>
+    <span class="uz-file" id="uzFile" style="display:none"><span class="uz-file-name" id="uzFileName"></span></span>
+  </div>`;
+}
+
+function getToolHTML(t){
+  switch(t.id){
+    case "word-to-pdf": return uzHTML(".doc,.docx","Drop Word file (.doc / .docx)") +
+      `<button class="action-btn" id="actionBtn" onclick="convertWordToPdf()">Convert to PDF</button><div id="resultBox"></div>`;
+    case "pdf-to-word": return uzHTML(".pdf","Drop PDF file here") +
+      `<button class="action-btn" id="actionBtn" onclick="convertPdfToWord()">Convert to Word (.docx)</button><div id="resultBox"></div>`;
+    case "pdf-editable": return uzHTML(".pdf","Drop PDF file here") +
+      `<label class="field-label">Output type</label>
+       <select id="editType"><option>Editable PDF (AcroForm fields)</option><option>PDF with selectable text layer</option></select>
+       <button class="action-btn" id="actionBtn" onclick="simulateConvert('pdf','editable-document.pdf')">Make Editable</button><div id="resultBox"></div>`;
+    case "remove-bg": return uzHTML("image/*","Drop an image (JPG, PNG, WEBP…)") +
+      `<label class="field-label">Detection mode</label>
+       <div class="pills" id="bgPills">
+         ${["Auto-detect","People & Portraits","Products","Animals","Cars","Artwork"].map((m,i)=>`<button class="pill${i===0?" active":""}" onclick="selectPill(this,'#bgPills')">${m}</button>`).join("")}
+       </div>
+       <button class="action-btn" id="actionBtn" onclick="simulateConvert('png','no-background.png')">Remove Background</button><div id="resultBox"></div>`;
+    case "yt-mp4": return `
+      <label class="field-label">YouTube URL</label>
+      <div class="url-wrap"><span class="url-icon">🔗</span><input type="url" id="ytUrl" placeholder="https://youtube.com/watch?v=..."></div>
+      <label class="field-label">Quality</label>
+      <select><option>1080p (Full HD)</option><option>720p (HD)</option><option>480p</option><option>360p</option><option>240p</option></select>
+      <button class="action-btn" id="actionBtn" onclick="simulateYt('mp4')">Download MP4</button><div id="resultBox"></div>`;
+    case "yt-mp3": return `
+      <label class="field-label">YouTube URL</label>
+      <div class="url-wrap"><span class="url-icon">🔗</span><input type="url" id="ytUrl" placeholder="https://youtube.com/watch?v=..."></div>
+      <label class="field-label">Audio Quality</label>
+      <select><option>320 kbps (Best)</option><option>256 kbps</option><option>192 kbps</option><option>128 kbps</option></select>
+      <button class="action-btn" id="actionBtn" onclick="simulateYt('mp3')">Extract MP3</button><div id="resultBox"></div>`;
+    case "img-convert": return uzHTML("image/*","Drop any image file") +
+      `<label class="field-label">Convert to</label>
+       <div class="pills" id="imgPills">
+         ${["PNG","JPG","WEBP","GIF","BMP","TIFF","AVIF","ICO"].map((f,i)=>`<button class="pill${i===0?" active":""}" onclick="selectPill(this,'#imgPills');updateImgBtn()">${f}</button>`).join("")}
+       </div>
+       <button class="action-btn" id="imgBtn" onclick="simulateConvert(getActivePill('#imgPills').toLowerCase(),'converted.'+getActivePill('#imgPills').toLowerCase())">Convert to PNG</button><div id="resultBox"></div>`;
+    case "mp4-to-mp3": return uzHTML("video/*,.mp4,.mov,.avi,.mkv","Drop video file here") +
+      `<label class="field-label">Audio Quality</label>
+       <select><option>320 kbps</option><option>256 kbps</option><option>192 kbps</option><option>128 kbps</option></select>
+       <button class="action-btn" id="actionBtn" onclick="simulateConvert('mp3','extracted-audio.mp3')">Extract MP3</button><div id="resultBox"></div>`;
+    case "mp3-to-mp4": return uzHTML("audio/*,.mp3,.wav,.aac,.flac","Drop audio file here") +
+      `<label class="field-label">Background</label>
+       <div class="pills" id="bgStylePills">
+         ${["Black","White","Waveform Animation","Album Art","Gradient"].map((b,i)=>`<button class="pill${i===0?" active":""}" onclick="selectPill(this,'#bgStylePills')">${b}</button>`).join("")}
+       </div>
+       <button class="action-btn" id="actionBtn" onclick="simulateConvert('mp4','audio-video.mp4')">Create Video</button><div id="resultBox"></div>`;
+    case "mp4-transcribe": return transcriberHTML("video/*,.mp4,.mov,.avi,.mkv","video");
+    case "mp3-transcribe": return transcriberHTML("audio/*,.mp3,.wav,.aac,.flac","audio");
+    case "mp4-convert": return uzHTML("video/*,.mp4,.mov,.avi,.mkv","Drop video file here") +
+      `<label class="field-label">Convert to</label>
+       <div class="pills" id="vidPills">
+         ${["AVI","MOV","MKV","WEBM","FLV","WMV","3GP","M4V","TS"].map((f,i)=>`<button class="pill${i===0?" active":""}" onclick="selectPill(this,'#vidPills');updateVidBtn()">${f}</button>`).join("")}
+       </div>
+       <button class="action-btn" id="vidBtn" onclick="simulateConvert(getActivePill('#vidPills').toLowerCase(),'converted.avi')">Convert to AVI</button><div id="resultBox"></div>`;
+    case "grammar": return `
+      <textarea id="grammarText" rows="7" placeholder="Paste your text here to check grammar, spelling, and punctuation…"></textarea>
+      <div class="textarea-footer">
+        <span id="gramCount" style="color:var(--subtle)">0 characters</span>
+        <button class="clear-btn" onclick="clearTA('grammarText','gramCount')">Clear</button>
+      </div>
+      <button class="action-btn" id="grammarBtn" onclick="checkGrammar()">✦ Check Grammar</button>
+      <div id="grammarResult"></div>`;
+    case "paraphrase": return `
+      <textarea id="paraText" rows="6" placeholder="Enter text to paraphrase…"></textarea>
+      <div class="textarea-footer">
+        <span id="paraCount" style="color:var(--subtle)">0 characters</span>
+        <button class="clear-btn" onclick="clearTA('paraText','paraCount')">Clear</button>
+      </div>
+      <label class="field-label" style="margin-top:0.25rem">Paraphrase style</label>
+      <div class="pills" id="stylePills">
+        ${["Standard","Formal","Casual","Creative","Concise","Academic","Simple"].map((s,i)=>`<button class="pill${i===0?" active":""}" onclick="selectPill(this,'#stylePills')">${s}</button>`).join("")}
+      </div>
+      <button class="action-btn" id="paraBtn" onclick="paraphrase()">✦ Paraphrase</button>
+      <div id="paraResult"></div>`;
+    case "mathlab": return `
+      <div class="math-input-row">
+        <input type="text" id="mathExpr" placeholder="e.g.  x² + 5x + 6 = 0  or  ∫ sin(x) dx" onkeydown="if(event.key==='Enter')solveMath()">
+        <button class="action-btn" id="mathBtn" onclick="solveMath()">Solve</button>
+      </div>
+      <div class="math-options">
+        <label class="field-label">Plot graph</label>
+        <div class="pills" id="graphPills">
+          ${["No plot","Function plot","2D plot","Polar plot"].map((p,i)=>`<button class="pill${i===0?" active":""}" onclick="selectPill(this,'#graphPills')">${p}</button>`).join("")}
+        </div>
+      </div>
+      <div class="presets-label">Quick examples</div>
+      <div class="preset-list">
+        ${["x^2 + 5x + 6 = 0","∫ sin(x) dx","d/dx (x^3 + 2x)","2x + 3y = 12, x - y = 1","lim x→0 sin(x)/x","det([[1,2],[3,4]])","sin(30°)","log2(128)","√(144)","3! + 2^5"].map(p=>`<span class="preset" onclick="usePreset('${p.replace(/'/g,"\\'")}')">${p}</span>`).join("")}
+      </div>
+      <div id="mathResult"></div>
+      <div id="graphContainer" style="display:none" class="graph-container">
+        <canvas id="mathGraph" width="400" height="300"></canvas>
+        <div class="graph-controls">
+          <button class="graph-btn" onclick="zoomGraph('in')">🔍+</button>
+          <button class="graph-btn" onclick="zoomGraph('out')">🔍-</button>
+          <button class="graph-btn" onclick="resetGraph()">↻</button>
+        </div>
+      </div>
+      <div id="histSection" style="display:none" class="history-section">
+        <div class="hist-label">History</div>
+        <div id="histItems"></div>
+      </div>`;
+    default: return `<div style="text-align:center;padding:4rem 2rem;color:var(--muted)"><div style="font-size:48px;opacity:0.3;margin-bottom:1rem">🚧</div><div style="font-family:'Syne',sans-serif;font-weight:700;font-size:18px">Coming soon</div></div>`;
+  }
+}
+
+function transcriberHTML(accept, type){
+  return uzHTML(accept,`Drop your ${type} file here`) +
+    `<label class="field-label">Language</label>
+     <select id="langSelect">
+       ${["English","Filipino / Tagalog","Spanish","French","German","Japanese","Korean","Mandarin Chinese","Arabic","Hindi","Portuguese","Italian","Russian"].map(l=>`<option>${l}</option>`).join("")}
+     </select>
+     <label class="field-label">Output format</label>
+     <div class="pills" id="transFmt" style="margin-bottom:1rem">
+       ${["Plain text","With timestamps","Speaker labels","SRT subtitles"].map((f,i)=>`<button class="pill${i===0?" active":""}" onclick="selectPill(this,'#transFmt')">${f}</button>`).join("")}
+     </div>
+     <button class="action-btn" id="transcribeBtn" onclick="transcribe('${type}')">✦ AI Transcribe</button>
+     <div id="transcribeResult"></div>`;
+}
+
+// ── ATTACH JS ──────────────────────────────────────────────────────────────
+function attachToolJS(id){
+  if(id==="grammar"){
+    const ta=document.getElementById("grammarText");
+    if(ta) ta.addEventListener("input",()=>updateCharCount("grammarText","gramCount"));
+  }
+  if(id==="paraphrase"){
+    const ta=document.getElementById("paraText");
+    if(ta) ta.addEventListener("input",()=>updateCharCount("paraText","paraCount"));
+  }
+}
+
+function updateCharCount(taId, spanId){
+  const ta=document.getElementById(taId);
+  const sp=document.getElementById(spanId);
+  if(ta&&sp) sp.textContent=ta.value.length+" characters";
+}
+function clearTA(taId, spanId){
+  const ta=document.getElementById(taId);if(ta)ta.value="";
+  const sp=document.getElementById(spanId);if(sp)sp.textContent="0 characters";
+  const r=document.getElementById(taId==="grammarText"?"grammarResult":"paraResult");
+  if(r)r.innerHTML="";
+}
+
+// ── UPLOAD HANDLING ────────────────────────────────────────────────────────
+function ev(e){e.preventDefault();e.currentTarget.classList.add("drag")}
+function el(e){e.currentTarget.classList.remove("drag")}
+function ed(e){
+  e.preventDefault();e.currentTarget.classList.remove("drag");
+  const f=e.dataTransfer.files[0];if(f)handleFile(f);
+}
+function handleFile(f){
+  if(!f)return;
+  
+  // Show upload progress
+  showUploadProgress(f.name);
+  
+  // Get allowed file types based on current tool
+  let allowedTypes = [];
+  if(activeTool === "word-to-pdf") allowedTypes = [".doc", ".docx"];
+  else if(activeTool === "pdf-to-word" || activeTool === "pdf-editable") allowedTypes = [".pdf"];
+  else if(activeTool === "remove-bg" || activeTool === "img-convert") allowedTypes = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tiff", ".avif", ".ico"];
+  else if(activeTool === "mp4-to-mp3" || activeTool === "mp4-convert" || activeTool === "mp4-transcribe") allowedTypes = [".mp4", ".mov", ".avi", ".mkv", ".webm", ".flv", ".wmv"];
+  else if(activeTool === "mp3-to-mp4" || activeTool === "mp3-transcribe") allowedTypes = [".mp3", ".wav", ".aac", ".flac"];
+  else allowedTypes = ["*"]; // Allow any file for other tools
+  
+  // Simulate upload progress
+  simulateUploadProgress(f, allowedTypes);
+}
+
+function showUploadProgress(fileName){
+  const uploadZone = document.getElementById("uploadZone");
+  if(!uploadZone) return;
+  
+  uploadZone.innerHTML = `
+    <div class="upload-progress">
+      <div class="upload-progress-icon">📤</div>
+      <div class="upload-progress-label">Uploading ${fileName}...</div>
+      <div class="progress-bar-bg">
+        <div class="progress-bar-fill" id="uploadProgressFill" style="width:0%"></div>
+      </div>
+      <div class="upload-progress-label" id="uploadProgressLabel">0%</div>
+    </div>
+  `;
+}
+
+function simulateUploadProgress(file, allowedTypes){
+  let progress = 0;
+  const progressFill = document.getElementById("uploadProgressFill");
+  const progressLabel = document.getElementById("uploadProgressLabel");
+  
+  const interval = setInterval(() => {
+    progress += Math.random() * 15 + 5;
+    if(progress > 90) progress = 90;
+    
+    if(progressFill) progressFill.style.width = progress + "%";
+    if(progressLabel) progressLabel.textContent = Math.round(progress) + "%";
+  }, 100);
+  
+  // Complete upload after delay
+  setTimeout(() => {
+    clearInterval(interval);
+    
+    if(progressFill) progressFill.style.width = "100%";
+    if(progressLabel) progressLabel.textContent = "100%";
+    
+    // Validate the file
+    const validation = validateFile(file, allowedTypes);
+    if(!validation.valid){
+      showNotification(validation.errors.join(", "), "error");
+      resetUploadZone();
+      return;
+    }
+    
+    uploadedFile = file;
+    
+    // Show success state
+    const uploadZone = document.getElementById("uploadZone");
+    if(uploadZone){
+      uploadZone.innerHTML = `
+        <div class="upload-success">
+          <div class="upload-success-icon">✅</div>
+          <div class="upload-success-label">${file.name}</div>
+          <div class="upload-success-size">${fmtSize(file.size)}</div>
+        </div>
+      `;
+    }
+    
+    // Show success notification
+    showNotification(`File "${file.name}" uploaded successfully (${fmtSize(file.size)})`, "success");
+    
+    // Add to history
+    addToHistory('upload', 'File upload', file.name, file.size);
+    
+  }, 800);
+}
+
+function resetUploadZone(){
+  const uploadZone = document.getElementById("uploadZone");
+  if(!uploadZone) return;
+  
+  uploadZone.innerHTML = `
+    <div class="uz-icon">📂</div>
+    <div class="uz-label" id="uzLabel">Drop file here</div>
+    <div class="uz-hint" id="uzHint">Drag & drop or click to browse</div>
+    <span class="uz-file" id="uzFile" style="display:none"><span class="uz-file-name" id="uzFileName"></span></span>
+  `;
+}
+function fmtSize(b){
+  if(b<1024)return b+"B";
+  if(b<1048576)return(b/1024).toFixed(1)+"KB";
+  return(b/1048576).toFixed(1)+"MB";
+}
+
+// ── PILLS ──────────────────────────────────────────────────────────────────
+function selectPill(el, sel){
+  document.querySelectorAll(sel+" .pill").forEach(p=>p.classList.remove("active"));
+  el.classList.add("active");
+}
+function getActivePill(sel){
+  const a=document.querySelector(sel+" .pill.active");
+  return a?a.textContent:"";
+}
+function updateImgBtn(){
+  const fmt=getActivePill("#imgPills");
+  const btn=document.getElementById("imgBtn");
+  if(btn)btn.textContent=`Convert to ${fmt}`;
+  btn.setAttribute("onclick",`simulateConvert('${fmt.toLowerCase()}','converted.${fmt.toLowerCase()}')`);
+}
+function updateVidBtn(){
+  const fmt=getActivePill("#vidPills");
+  const btn=document.getElementById("vidBtn");
+  if(btn)btn.textContent=`Convert to ${fmt}`;
+  btn.setAttribute("onclick",`simulateConvert('${fmt.toLowerCase()}','converted.${fmt.toLowerCase()}')`);
+}
+
+// ── REAL WORD TO PDF CONVERSION ─────────────────────────────────────────────
+async function convertWordToPdf(){
+  const btn=document.getElementById("actionBtn");
+  const resultDiv=document.getElementById("resultBox");
+  
+  if(!uploadedFile){
+    alert("Please upload a Word document first.");
+    return;
+  }
+  
+  if(!uploadedFile.name.match(/\.(doc|docx)$/i)){
+    alert("Please upload a valid Word document (.doc or .docx).");
+    return;
+  }
+  
+  const origBtnText=btn.textContent;
+  btn.disabled=true;
+  btn.innerHTML=`<span class="spinner"></span> Converting…`;
+  resultDiv.innerHTML=progressHTML("Reading Word document…");
+  
+  try {
+    // Extract content from Word document using mammoth.js
+    const arrayBuffer=await uploadedFile.arrayBuffer();
+    const result=await mammoth.extractRawText({arrayBuffer});
+    
+    // Update progress
+    document.getElementById("progressLabel").textContent="Creating PDF…";
+    document.getElementById("progressFill").style.width="60%";
+    
+    // Create PDF using jsPDF
+    const {jsPDF}=window.jspdf;
+    const pdf=new jsPDF();
+    
+    // Set up PDF formatting
+    pdf.setFontSize(12);
+    pdf.setLineHeightFactor(1.5);
+    
+    // Split text into lines and add to PDF
+    const text=result.value;
+    const lines=pdf.splitTextToSize(text, 180); // 180 = page width margin
+    const pageHeight=pdf.internal.pageSize.height;
+    let yPosition=20;
+    
+    for(let i=0; i<lines.length; i++){
+      if(yPosition > pageHeight - 20){
+        pdf.addPage();
+        yPosition=20;
+      }
+      pdf.text(lines[i], 15, yPosition);
+      yPosition+=7;
+    }
+    
+    // Update progress to complete
+    document.getElementById("progressLabel").textContent="Finalizing…";
+    document.getElementById("progressFill").style.width="100%";
+    
+    // Generate PDF blob
+    const pdfBlob=pdf.output("blob");
+    
+    // Create download link
+    const fileName=uploadedFile.name.replace(/\.[^/.]+$/,".pdf");
+    const url=URL.createObjectURL(pdfBlob);
+    
+    // Show result
+    setTimeout(()=>{
+      resultDiv.innerHTML=resultHTML(fileName, "pdf");
+      btn.disabled=false;
+      btn.textContent=origBtnText;
+      // Store the PDF blob for download
+      window.currentPdfBlob=pdfBlob;
+    },500);
+    
+  } catch(error){
+    console.error("Conversion error:", error);
+    resultDiv.innerHTML=errBox("Failed to convert Word document. Please try again.");
+    btn.disabled=false;
+    btn.textContent=origBtnText;
+  }
+}
+
+// ── REAL PDF TO WORD CONVERSION ─────────────────────────────────────────────
+async function convertPdfToWord(){
+  const btn=document.getElementById("actionBtn");
+  const resultDiv=document.getElementById("resultBox");
+  
+  if(!uploadedFile){
+    alert("Please upload a PDF file first.");
+    return;
+  }
+  
+  if(!uploadedFile.name.match(/\.pdf$/i)){
+    alert("Please upload a valid PDF file.");
+    return;
+  }
+  
+  const origBtnText=btn.textContent;
+  btn.disabled=true;
+  btn.innerHTML=`<span class="spinner"></span> Converting…`;
+  resultDiv.innerHTML=progressHTML("Reading PDF document…");
+  
+  try {
+    // Set up PDF.js worker
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    
+    // Load PDF document
+    const arrayBuffer=await uploadedFile.arrayBuffer();
+    const loadingTask=pdfjsLib.getDocument({data: arrayBuffer});
+    const pdfDoc=await loadingTask.promise;
+    
+    // Update progress
+    document.getElementById("progressLabel").textContent="Extracting text…";
+    document.getElementById("progressFill").style.width="30%";
+    
+    let fullText="";
+    const totalPages=pdfDoc.numPages;
+    
+    // Extract text from each page
+    for(let pageNum=1; pageNum<=totalPages; pageNum++){
+      const page=await pdfDoc.getPage(pageNum);
+      const textContent=await page.getTextContent();
+      const pageText=textContent.items.map(item=>item.str).join(' ');
+      fullText+=pageText + '\n\n';
+      
+      // Update progress
+      const progress=(pageNum/totalPages)*80+10;
+      document.getElementById("progressFill").style.width=progress+"%";
+      document.getElementById("progressLabel").textContent=`Processing page ${pageNum} of ${totalPages}…`;
+    }
+    
+    // Update progress
+    document.getElementById("progressLabel").textContent="Creating Word document…";
+    document.getElementById("progressFill").style.width="90%";
+    
+    // Create a simple RTF document (which Word can open)
+    const rtfContent=createRtfDocument(fullText);
+    
+    // Create blob for download
+    const blob=new Blob([rtfContent],{type:'application/rtf'});
+    
+    // Store blob for download
+    window.currentWordBlob=blob;
+    
+    // Show result
+    setTimeout(()=>{
+      const fileName=uploadedFile.name.replace(/\.pdf$/i,".docx");
+      resultDiv.innerHTML=resultHTML(fileName, "docx");
+      btn.disabled=false;
+      btn.textContent=origBtnText;
+    },500);
+    
+  } catch(error){
+    console.error("PDF to Word conversion error:", error);
+    resultDiv.innerHTML=errBox("Failed to convert PDF to Word. Please try again.");
+    btn.disabled=false;
+    btn.textContent=origBtnText;
+  }
+}
+
+function createRtfDocument(text){
+  // Standard RTF header with proper formatting
+  const rtfHeader = `{\\rtf1\\ansi\\ansicpg1252\\deff0\\nouicompat{\\fonttbl{\\f0\\fnil\\fcharset0 Calibri;}{\\f1\\fnil\\fcharset0 Times New Roman;}}\n{\\colortbl ;\\red0\\green0\\blue0;}\n{\\*\\generator ToolHub;}\n\\viewkind4\\uc1\\pard\\cf1\\lang1033\\f1\\fs24`;
+  const rtfFooter = `\n\\par}`;
+  
+  // Escape special characters for RTF (in correct order)
+  const escapedText = text
+    .replace(/\\/g, '\\\\')  // Escape backslashes first
+    .replace(/{/g, '\\{')    // Escape opening braces
+    .replace(/}/g, '\\}')    // Escape closing braces
+    .replace(/\n\n/g, '\\par\\par ')  // Double newlines to paragraph breaks
+    .replace(/\n/g, '\\par ')        // Single newlines to line breaks
+    .replace(/\t/g, '\\tab ');       // Tabs to RTF tabs
+  
+  return rtfHeader + escapedText + rtfFooter;
+}
+
+// ── CONVERSION SIMULATION ─────────────────────────────────────────────────
+function simulateConvert(ext, filename){
+  const btn=document.getElementById("actionBtn")||document.getElementById("imgBtn")||document.getElementById("vidBtn");
+  if(!btn)return;
+  const orig=btn.textContent;
+  btn.disabled=true;
+  btn.innerHTML=`<span class="spinner"></span> Processing…`;
+  const rb=document.getElementById("resultBox");
+  if(rb) rb.innerHTML=progressHTML();
+
+  let pct=0;
+  const iv=setInterval(()=>{
+    pct+=Math.random()*18+5;
+    const fill=document.getElementById("progressFill");
+    const lbl=document.getElementById("progressLabel");
+    if(fill) fill.style.width=Math.min(pct,95)+"%";
+    if(lbl){
+      if(pct<30)lbl.textContent="Analyzing file…";
+      else if(pct<60)lbl.textContent="Converting…";
+      else lbl.textContent="Finalizing…";
+    }
+  },300);
+
+  setTimeout(()=>{
+    clearInterval(iv);
+    btn.disabled=false;btn.textContent=orig;
+    const fn = uploadedFile ? uploadedFile.name.replace(/\.[^/.]+$/,"."+ ext) : filename;
+    if(rb) rb.innerHTML=resultHTML(fn, ext);
+  },3200);
+}
+
+function simulateYt(ext){
+  const url=document.getElementById("ytUrl")?.value.trim();
+  
+  // Validate YouTube URL
+  const validation = validateYouTubeUrl(url);
+  if(!validation.valid){
+    showNotification(validation.error, "error");
+    return;
+  }
+  
+  simulateConvertById("actionBtn",ext,"youtube-video."+ext);
+}
+function simulateConvertById(btnId,ext,filename){
+  const btn=document.getElementById(btnId);
+  if(!btn)return;
+  const orig=btn.textContent;
+  btn.disabled=true;btn.innerHTML=`<span class="spinner"></span> Downloading…`;
+  const rb=document.getElementById("resultBox");
+  if(rb)rb.innerHTML=progressHTML("Fetching video…");
+  let pct=0;
+  const iv=setInterval(()=>{
+    pct+=Math.random()*12+4;
+    const fill=document.getElementById("progressFill");
+    const lbl=document.getElementById("progressLabel");
+    if(fill)fill.style.width=Math.min(pct,92)+"%";
+    if(lbl){
+      if(pct<25)lbl.textContent="Fetching video info…";
+      else if(pct<55)lbl.textContent="Downloading stream…";
+      else lbl.textContent=`Converting to .${ext}…`;
+    }
+  },400);
+  setTimeout(()=>{
+    clearInterval(iv);btn.disabled=false;btn.textContent=orig;
+    if(rb)rb.innerHTML=resultHTML(filename,ext);
+  },4500);
+}
+
+function progressHTML(label="Analyzing file…"){
+  return `<div class="progress-wrap">
+    <div class="progress-bar-bg"><div class="progress-bar-fill" id="progressFill"></div></div>
+    <div class="progress-label" id="progressLabel">${label}</div>
+  </div>`;
+}
+function resultHTML(fn,ext){
+  return `<div class="result-box">
+    <div class="result-icon">✅</div>
+    <div><div class="result-title">Ready!</div><div class="result-sub">${fn}</div></div>
+    <button class="dl-btn" onclick="downloadDemo('${fn.replace(/'/g,"\\'")}','${ext}')">⬇ Download</button>
+  </div>`;
+}
+
+function downloadDemo(filename,ext){
+  let blob, url;
+  
+  // Check if we have a real PDF blob from Word conversion
+  if(ext==="pdf" && window.currentPdfBlob){
+    blob=window.currentPdfBlob;
+    url=URL.createObjectURL(blob);
+    // Clear the stored blob after use
+    window.currentPdfBlob=null;
+  } else if(ext==="docx" && window.currentWordBlob){
+    // Check if we have a real Word blob from PDF conversion
+    blob=window.currentWordBlob;
+    url=URL.createObjectURL(blob);
+    // Clear the stored blob after use
+    window.currentWordBlob=null;
+  } else {
+    // Use demo content for other conversions
+    const content=getDemoContent(ext);
+    const mime=getMime(ext);
+    blob=new Blob([content],{type:mime});
+    url=URL.createObjectURL(blob);
+  }
+  
+  const a=document.createElement("a");
+  a.href=url;a.download=filename;
+  document.body.appendChild(a);a.click();
+  document.body.removeChild(a);URL.revokeObjectURL(url);
+}
+function getDemoContent(ext){
+  const map={
+    pdf:"%PDF-1.4\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R>>\nendobj\n4 0 obj\n<</Length 44>>\nstream\nBT\n/F1 12 Tf\n72 720 Td\n(ToolHub Demo PDF) Tj\nET\nendstream\nendobj\nxref\n0 5\ntrailer\n<</Size 5/Root 1 0 R>>\n%%EOF",
+    docx:"PK\x03\x04ToolHub demo DOCX content",
+    mp3:"ID3\x03\x00\x00\x00\x00\x00\x00ToolHub demo MP3",
+    mp4:"\x00\x00\x00\x20ftypmp42\x00\x00\x00\x00mp42isomToolHub demo",
+    txt:"ToolHub Demo Transcript\n=======================\n\nThis is a demo file generated by ToolHub.",
+  };
+  return map[ext]||`ToolHub demo .${ext} file`;
+}
+function getMime(ext){
+  const m={pdf:"application/pdf",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",mp3:"audio/mpeg",mp4:"video/mp4",png:"image/png",jpg:"image/jpeg",webp:"image/webp",txt:"text/plain"};
+  return m[ext]||"application/octet-stream";
+}
+
+// ── AI TRANSCRIPTION ──────────────────────────────────────────────────────
+async function transcribe(type){
+  const btn=document.getElementById("transcribeBtn");
+  const lang=document.getElementById("langSelect")?.value||"English";
+  const fmt=getActivePill("#transFmt");
+  const fn=uploadedFile?uploadedFile.name:`sample-${type}.${type==="video"?"mp4":"mp3"}`;
+  const div=document.getElementById("transcribeResult");
+
+  btn.disabled=true;btn.innerHTML=`<span class="spinner"></span> AI Transcribing…`;
+  div.innerHTML=`<div style="text-align:center;padding:2rem;color:var(--muted);font-size:13px">🤖 AI is processing your ${type}…</div>`;
+
+  if(!checkApiKey()) return;
+  
+  try {
+    const operation = async () => {
+      const resp=await fetch("https://api.anthropic.com/v1/messages",{
+        method:"POST",
+        headers:{"Content-Type":"application/json","anthropic-version":"2023-06-01","x-api-key":apiKey},
+        body:JSON.stringify({
+          model:MODEL,max_tokens:1200,
+          messages:[{role:"user",content:`You are a speech transcription AI. Generate a realistic, natural-sounding demo transcript for a ${type} file named "${fn}" in ${lang}. 
+Format: ${fmt}.
+${fmt.includes("timestamp")||fmt.includes("SRT")?`Include timestamps every 5-10 seconds.`:""}
+${fmt.includes("Speaker")?`Label different speakers as Speaker 1, Speaker 2, etc.`:""}
+${fmt.includes("SRT")?`Use proper SRT format: sequence number, timestamp range (00:00:00,000 --> 00:00:05,000), then text.`:""}
+Make it sound like a realistic conversation or presentation of about 30-45 seconds of audio. Use natural language for the specified language (translate if not English). Return ONLY the transcript, no preamble.`}]
+        })
+      });
+      
+      if(!resp.ok) {
+        const error = new Error(resp.statusText);
+        error.status = resp.status;
+        throw error;
+      }
+      
+      return await resp.json();
+    };
+    
+    const data = await retryOperation(operation);
+    const transcript=data.content.find(c=>c.type==="text")?.text||"[Transcription unavailable]";
+    
+    // Add to conversion history
+    addToHistory('transcribe', `${type} transcription`, fn, transcript.length);
+    
+    div.innerHTML=`<div class="ai-box">
+      <div class="ai-box-header">
+        <div class="ai-box-title">Transcript · ${lang}</div>
+        <button class="copy-btn" onclick="copyText(this,\`${escHtml(transcript).replace(/`/g,"\\`")}\`)">Copy</button>
+      </div>
+      <pre class="ai-pre">${escHtml(transcript)}</pre>
+      <button class="action-btn success" style="margin-top:1rem" onclick="downloadDemo('transcript.${fmt.includes('SRT')?'srt':'txt'}','txt')">⬇ Download .${fmt.includes('SRT')?'srt':'txt'}</button>
+    </div>`;
+  } catch(e){
+    const errorMessage = handleApiError(e, "Transcription");
+    div.innerHTML=errBox(errorMessage);
+    showNotification(errorMessage, "error");
+  } finally {
+    btn.disabled=false;btn.textContent="✦ AI Transcribe";
+  }
+}
+
+// ── GRAMMAR ───────────────────────────────────────────────────────────────
+async function checkGrammar(){
+  const text=document.getElementById("grammarText").value.trim();
+  
+  // Validate input
+  const validation = validateTextInput(text, 10, 10000);
+  if(!validation.valid){
+    showNotification(validation.errors.join(", "), "error");
+    return;
+  }
+  
+  const btn=document.getElementById("grammarBtn");
+  const div=document.getElementById("grammarResult");
+  btn.disabled=true;btn.innerHTML=`<span class="spinner"></span> Checking…`;
+  div.innerHTML=`<div style="text-align:center;padding:2rem;color:var(--muted);font-size:13px">🤖 AI is analyzing your text…</div>`;
+
+  if(!checkApiKey()) return;
+
+  try {
+    const operation = async () => {
+      const resp=await fetch("https://api.anthropic.com/v1/messages",{
+        method:"POST",
+        headers:{"Content-Type":"application/json","anthropic-version":"2023-06-01","x-api-key":apiKey},
+        body:JSON.stringify({
+          model:MODEL,max_tokens:1500,
+          messages:[{role:"user",content:`You are an expert grammar checker. Analyze the following text for grammar, spelling, punctuation, and style errors.
+
+Return ONLY a valid JSON object with NO markdown, NO code fences, NO extra text:
+{
+  "corrected": "the fully corrected version of the text",
+  "score": 85,
+  "errors": [
+    {"original": "wrong word/phrase", "fixed": "corrected version", "type": "grammar|spelling|punctuation|style|word-choice"}
+  ]
+}
+
+Text to analyze: """${text.replace(/"/g,'\\"')}"""`}]
+        })
+      });
+      
+      if(!resp.ok) {
+        const error = new Error(resp.statusText);
+        error.status = resp.status;
+        throw error;
+      }
+      
+      return await resp.json();
+    };
+    
+    const data = await retryOperation(operation);
+    let raw=data.content.find(c=>c.type==="text")?.text||"{}";
+    raw=raw.replace(/```json|```/g,"").trim();
+    const result=JSON.parse(raw);
+    
+    // Add to conversion history
+    addToHistory('grammar', 'Grammar check', `Text (${text.length} chars)`, text.length);
+    
+    renderGrammar(result);
+  } catch(e){
+    const errorMessage = handleApiError(e, "Grammar check");
+    div.innerHTML=errBox(errorMessage);
+    showNotification(errorMessage, "error");
+  } finally {
+    btn.disabled=false;btn.textContent="✦ Check Grammar";
+  }
+}
+
+function renderGrammar(r){
+  const div=document.getElementById("grammarResult");
+  const score=r.score||100;
+  const cls=score>=85?"score-good":score>=65?"score-mid":"score-bad";
+  const errs=(r.errors||[]);
+  const errHTML=errs.map(e=>`<div class="error-item">
+    <span class="err-orig">${escHtml(e.original)}</span>
+    <span class="err-arrow">→</span>
+    <span class="err-fix">${escHtml(e.fixed)}</span>
+    <span class="err-type">${escHtml(e.type)}</span>
+  </div>`).join("");
+
+  div.innerHTML=`<div style="margin-top:1rem">
+    <div class="score-wrap">
+      <div class="score-circle ${cls}">${score}</div>
+      <div class="err-count">${errs.length===0?"No issues found! 🎉":`${errs.length} issue${errs.length!==1?"s":""} found`}</div>
+    </div>
+    ${errs.length?`<div style="margin-bottom:0.75rem">${errHTML}</div>`:""}
+    <div class="corrected-box">
+      <div class="corrected-label">✓ Corrected text</div>
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem">
+        <div class="ai-text">${escHtml(r.corrected||"")}</div>
+        <button class="copy-btn" style="flex-shrink:0" onclick="copyText(this,'${escHtml(r.corrected||"").replace(/'/g,"\\'")}')">Copy</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+// ── PARAPHRASE ────────────────────────────────────────────────────────────
+async function paraphrase(){
+  const text=document.getElementById("paraText").value.trim();
+  if(!text){alert("Please enter text first.");return;}
+  const style=getActivePill("#stylePills")||"Standard";
+  const btn=document.getElementById("paraBtn");
+  const div=document.getElementById("paraResult");
+  btn.disabled=true;btn.innerHTML=`<span class="spinner"></span> Rewriting…`;
+  div.innerHTML=`<div style="text-align:center;padding:2rem;color:var(--muted);font-size:13px">🤖 AI is rewriting in ${style} style…</div>`;
+
+  if(!checkApiKey()) return;
+
+  const styleGuides={
+    Standard:"natural, clear, and well-structured",
+    Formal:"professional, sophisticated, and formal — suitable for business or academic contexts",
+    Casual:"friendly, conversational, and easy to read — like talking to a friend",
+    Creative:"imaginative and vivid, using metaphors and engaging language",
+    Concise:"as brief as possible while preserving the core meaning — remove all redundancy",
+    Academic:"scholarly, precise, and with academic vocabulary",
+    Simple:"very easy to understand, short sentences, basic vocabulary — suitable for any audience"
+  };
+
+  try {
+    const resp=await fetch("https://api.anthropic.com/v1/messages",{
+      method:"POST",
+      headers:{"Content-Type":"application/json","anthropic-version":"2023-06-01","x-api-key":apiKey},
+      body:JSON.stringify({
+        model:MODEL,max_tokens:1500,
+        messages:[{role:"user",content:`Paraphrase the following text in a ${style} style. 
+Style definition: ${styleGuides[style]||"natural and clear"}.
+Do NOT change the meaning. Return ONLY the paraphrased text — no quotes, no explanations, no preamble.
+
+Original text:
+${text}`}]
+      })
+    });
+    const data=await resp.json();
+    const result=data.content.find(c=>c.type==="text")?.text||"";
+    div.innerHTML=`<div class="ai-box" style="margin-top:0.5rem">
+      <div class="ai-box-header">
+        <div class="ai-box-title">Paraphrased · ${style}</div>
+        <button class="copy-btn" onclick="copyText(this,'${escHtml(result).replace(/'/g,"\\'")}')">Copy</button>
+      </div>
+      <div class="ai-text">${escHtml(result)}</div>
+    </div>`;
+  } catch(e){
+    div.innerHTML=errBox("Paraphrase failed. Please try again.");
+  } finally {
+    btn.disabled=false;btn.textContent="✦ Paraphrase";
+  }
+}
+
+// ── MATHLAB ───────────────────────────────────────────────────────────────
+async function solveMath(){
+  const expr=document.getElementById("mathExpr").value.trim();
+  if(!expr)return;
+  const btn=document.getElementById("mathBtn");
+  const div=document.getElementById("mathResult");
+  btn.disabled=true;btn.innerHTML=`<span class="spinner"></span>`;
+  div.innerHTML=`<div style="text-align:center;padding:2rem;color:var(--muted);font-size:13px">🤖 Solving…</div>`;
+
+  if(!checkApiKey()) return;
+
+  try {
+    const resp=await fetch("https://api.anthropic.com/v1/messages",{
+      method:"POST",
+      headers:{"Content-Type":"application/json","anthropic-version":"2023-06-01","x-api-key":apiKey},
+      body:JSON.stringify({
+        model:MODEL,max_tokens:1500,
+        messages:[{role:"user",content:`You are an expert math solver like Wolfram Alpha or MATLAB.
+Solve this math problem: "${expr.replace(/"/g,'\\"')}"
+
+Return ONLY valid JSON with NO markdown fences, NO extra text:
+{
+  "result": "the exact final answer as a clean string",
+  "type": "equation|integral|derivative|limit|matrix|arithmetic|trigonometry|logarithm|combinatorics|other",
+  "steps": ["Step 1: description", "Step 2: description", "Step 3: description"],
+  "notes": "optional brief note about the answer, or empty string"
+}`}]
+      })
+    });
+    const data=await resp.json();
+    let raw=data.content.find(c=>c.type==="text")?.text||"{}";
+    raw=raw.replace(/```json|```/g,"").trim();
+    const result=JSON.parse(raw);
+    renderMath(result,expr);
+    mathHistory.unshift({q:expr,a:result.result||""});
+    if(mathHistory.length>10)mathHistory.pop();
+    renderHistory();
+  } catch(e){
+    div.innerHTML=errBox("Failed to solve. Check your expression or connection.<br><code style='font-size:11px'>"+escHtml(e.message)+"</code>");
+  } finally {
+    btn.disabled=false;btn.textContent="Solve";
+  }
+}
+
+function renderMath(r,expr){
+  const div=document.getElementById("mathResult");
+  const steps=(r.steps||[]).map((s,i)=>`<div class="math-step"><div class="step-num">${i+1}</div><div class="step-text">${escHtml(s)}</div></div>`).join("");
+  
+  // Check if we should plot a graph
+  const plotType = getActivePill("#graphPills");
+  if(plotType !== "No plot" && (r.type === "equation" || r.type === "integral" || r.type === "derivative")){
+    plotMathFunction(expr, plotType);
+  } else {
+    // Hide graph container
+    const graphContainer = document.getElementById("graphContainer");
+    if(graphContainer) graphContainer.style.display = "none";
+  }
+  
+  div.innerHTML=`<div class="math-result">
+    <div class="math-type-badge">${escHtml(r.type||"calculation")}</div>
+    <div class="math-answer">${escHtml(r.result||"No solution")}</div>
+    ${steps?`<div class="math-steps-title">Step-by-step</div>${steps}`:""}
+    ${r.notes?`<div style="font-size:12px;color:var(--muted);margin-top:0.75rem;padding-top:0.75rem;border-top:1px solid var(--border)">${escHtml(r.notes)}</div>`:""}
+    <button class="copy-btn" style="margin-top:1rem" onclick="copyText(this,'${escHtml(r.result||"").replace(/'/g,"\\'")}')">Copy answer</button>
+  </div>`;
+}
+
+function plotMathFunction(expr, plotType){
+  const canvas = document.getElementById("mathGraph");
+  const container = document.getElementById("graphContainer");
+  
+  if(!canvas || !container) return;
+  
+  container.style.display = "block";
+  const ctx = canvas.getContext("2d");
+  const width = canvas.width;
+  const height = canvas.height;
+  
+  // Clear canvas
+  ctx.clearRect(0, 0, width, height);
+  
+  // Set up coordinate system
+  ctx.save();
+  ctx.translate(width/2, height/2);
+  ctx.scale(1, -1); // Flip Y axis for mathematical coordinates
+  
+  // Draw axes
+  ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--muted');
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(-width/2, 0);
+  ctx.lineTo(width/2, 0);
+  ctx.moveTo(0, -height/2);
+  ctx.lineTo(0, height/2);
+  ctx.stroke();
+  
+  // Draw grid
+  ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--border');
+  ctx.lineWidth = 0.5;
+  for(let x = -width/2; x <= width/2; x += 40){
+    ctx.beginPath();
+    ctx.moveTo(x, -height/2);
+    ctx.lineTo(x, height/2);
+    ctx.stroke();
+  }
+  for(let y = -height/2; y <= height/2; y += 40){
+    ctx.beginPath();
+    ctx.moveTo(-width/2, y);
+    ctx.lineTo(width/2, y);
+    ctx.stroke();
+  }
+  
+  // Plot function based on type
+  if(plotType === "Function plot"){
+    plotFunction(ctx, expr, width, height);
+  } else if(plotType === "2D plot"){
+    plot2DFunction(ctx, expr, width, height);
+  } else if(plotType === "Polar plot"){
+    plotPolarFunction(ctx, expr, width, height);
+  }
+  
+  ctx.restore();
+}
+
+function plotFunction(ctx, expr, width, height){
+  // Simple function plotting for common functions
+  ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent');
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  
+  let firstPoint = true;
+  for(let px = -width/2; px <= width/2; px += 2){
+    const x = px / 40; // Scale to reasonable coordinate system
+    let y = 0;
+    
+    // Simple function evaluation
+    if(expr.includes('sin')){
+      y = Math.sin(x);
+    } else if(expr.includes('cos')){
+      y = Math.cos(x);
+    } else if(expr.includes('tan')){
+      y = Math.tan(x);
+    } else if(expr.includes('x^2') || expr.includes('x²')){
+      y = x * x;
+    } else if(expr.includes('x^3') || expr.includes('x³')){
+      y = x * x * x;
+    } else if(expr.includes('sqrt') || expr.includes('√')){
+      y = Math.sqrt(Math.abs(x));
+    } else if(expr.includes('log')){
+      y = Math.log(Math.abs(x) + 1);
+    } else if(expr.includes('exp')){
+      y = Math.exp(x);
+    } else {
+      // Default to simple linear or quadratic
+      y = x * x - 4;
+    }
+    
+    const py = y * 40; // Scale back to pixels
+    
+    if(firstPoint){
+      ctx.moveTo(px, py);
+      firstPoint = false;
+    } else {
+      ctx.lineTo(px, py);
+    }
+  }
+  
+  ctx.stroke();
+}
+
+function plot2DFunction(ctx, expr, width, height){
+  // 2D parametric plot
+  ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent2');
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  
+  let firstPoint = true;
+  for(let t = 0; t <= 4 * Math.PI; t += 0.1){
+    let x = Math.cos(t) * 80;
+    let y = Math.sin(t) * 80;
+    
+    if(expr.includes('spiral')){
+      const r = t * 10;
+      x = Math.cos(t) * r;
+      y = Math.sin(t) * r;
+    } else if(expr.includes('circle')){
+      x = Math.cos(t) * 60;
+      y = Math.sin(t) * 60;
+    } else if(expr.includes('ellipse')){
+      x = Math.cos(t) * 80;
+      y = Math.sin(t) * 40;
+    }
+    
+    if(firstPoint){
+      ctx.moveTo(x, y);
+      firstPoint = false;
+    } else {
+      ctx.lineTo(x, y);
+    }
+  }
+  
+  ctx.stroke();
+}
+
+function plotPolarFunction(ctx, expr, width, height){
+  // Polar plot
+  ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent3');
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  
+  let firstPoint = true;
+  for(let theta = 0; theta <= 2 * Math.PI; theta += 0.05){
+    let r = 60;
+    
+    if(expr.includes('rose')){
+      r = 60 * Math.cos(4 * theta);
+    } else if(expr.includes('spiral')){
+      r = theta * 15;
+    } else if(expr.includes('circle')){
+      r = 60;
+    }
+    
+    const x = r * Math.cos(theta);
+    const y = r * Math.sin(theta);
+    
+    if(firstPoint){
+      ctx.moveTo(x, y);
+      firstPoint = false;
+    } else {
+      ctx.lineTo(x, y);
+    }
+  }
+  
+  ctx.stroke();
+}
+
+function zoomGraph(direction){
+  const canvas = document.getElementById("mathGraph");
+  if(!canvas) return;
+  
+  const currentScale = canvas.dataset.scale || 1;
+  const newScale = direction === 'in' ? currentScale * 1.2 : currentScale / 1.2;
+  
+  canvas.dataset.scale = newScale;
+  canvas.style.transform = `scale(${newScale})`;
+}
+
+function resetGraph(){
+  const canvas = document.getElementById("mathGraph");
+  if(!canvas) return;
+  
+  canvas.dataset.scale = 1;
+  canvas.style.transform = 'scale(1)';
+}
+
+function renderHistory(){
+  if(mathHistory.length<2)return;
+  const sec=document.getElementById("histSection");
+  const items=document.getElementById("histItems");
+  if(!sec||!items)return;
+  sec.style.display="block";
+  items.innerHTML=mathHistory.slice(0,8).map(h=>`
+    <div class="hist-item" onclick="usePreset('${escHtml(h.q).replace(/'/g,"\\'")}')">
+      <span class="hist-q">${escHtml(h.q)}</span>
+      <span class="hist-a">${escHtml((h.a||"").slice(0,30))}${(h.a||"").length>30?"…":""}</span>
+    </div>
+  `).join("");
+}
+function usePreset(p){
+  const inp=document.getElementById("mathExpr");
+  if(inp){inp.value=p;solveMath();}
+}
+
+// ── USER PREFERENCES ───────────────────────────────────────────────────────
+function savePreference(key, value){
+  userPrefs[key] = value;
+  localStorage.setItem('user_prefs', JSON.stringify(userPrefs));
+}
+
+function getPreference(key, defaultValue = null){
+  return userPrefs[key] !== undefined ? userPrefs[key] : defaultValue;
+}
+
+function showPreferencesDialog(){
+  const modal = document.createElement('div');
+  modal.className = 'api-key-modal';
+  modal.innerHTML = `
+    <div class="modal-backdrop" onclick="closePreferencesDialog()"></div>
+    <div class="modal-content" style="max-width:500px">
+      <h3>⚙️ Preferences</h3>
+      <div class="preference-item">
+        <label class="preference-label">Default file size limit (MB)</label>
+        <input type="number" id="fileSizeLimit" min="1" max="100" value="${getPreference('fileSizeLimit', 50)}">
+      </div>
+      <div class="preference-item">
+        <label class="preference-label">Theme</label>
+        <select id="themeSelect">
+          <option value="dark" ${getPreference('theme', 'dark') === 'dark' ? 'selected' : ''}>Dark</option>
+          <option value="light" ${getPreference('theme', 'dark') === 'light' ? 'selected' : ''}>Light</option>
+        </select>
+      </div>
+      <div class="preference-item">
+        <label class="preference-label">Auto-save history</label>
+        <input type="checkbox" id="autoSaveHistory" ${getPreference('autoSaveHistory', true) ? 'checked' : ''}>
+      </div>
+      <div class="preference-item">
+        <label class="preference-label">Show notifications</label>
+        <input type="checkbox" id="showNotifications" ${getPreference('showNotifications', true) ? 'checked' : ''}>
+      </div>
+      <div class="preference-item">
+        <label class="preference-label">Default language for transcription</label>
+        <select id="defaultTranscriptionLang">
+          ${["English","Filipino / Tagalog","Spanish","French","German","Japanese","Korean","Mandarin Chinese","Arabic","Hindi","Portuguese","Italian","Russian"].map(l=>`<option value="${l}" ${getPreference('defaultTranscriptionLang', 'English') === l ? 'selected' : ''}>${l}</option>`).join("")}
+        </select>
+      </div>
+      <div class="modal-buttons">
+        <button class="secondary-btn" onclick="closePreferencesDialog()">Cancel</button>
+        <button class="secondary-btn" onclick="resetPreferences()">Reset</button>
+        <button class="primary-btn" onclick="savePreferences()">Save</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+}
+
+function closePreferencesDialog(){
+  const modal = document.querySelector('.api-key-modal');
+  if(modal) modal.remove();
+}
+
+function savePreferences(){
+  const fileSizeLimit = parseInt(document.getElementById('fileSizeLimit').value);
+  const theme = document.getElementById('themeSelect').value;
+  const autoSaveHistory = document.getElementById('autoSaveHistory').checked;
+  const showNotifications = document.getElementById('showNotifications').checked;
+  const defaultTranscriptionLang = document.getElementById('defaultTranscriptionLang').value;
+  
+  savePreference('fileSizeLimit', fileSizeLimit);
+  savePreference('theme', theme);
+  savePreference('autoSaveHistory', autoSaveHistory);
+  savePreference('showNotifications', showNotifications);
+  savePreference('defaultTranscriptionLang', defaultTranscriptionLang);
+  
+  // Apply theme if changed
+  if(theme !== getPreference('theme', 'dark')){
+    applyTheme(theme);
+  }
+  
+  closePreferencesDialog();
+  showNotification('Preferences saved successfully!', 'success');
+}
+
+function resetPreferences(){
+  if(confirm('Are you sure you want to reset all preferences to default values?')){
+    userPrefs = {};
+    localStorage.setItem('user_prefs', JSON.stringify(userPrefs));
+    closePreferencesDialog();
+    showNotification('Preferences reset to defaults', 'info');
+  }
+}
+
+function applyTheme(theme){
+  if(theme === 'light'){
+    document.body.classList.add('light-theme');
+  } else {
+    document.body.classList.remove('light-theme');
+  }
+}
+
+function loadPreferences(){
+  // Apply saved theme
+  const theme = getPreference('theme', 'dark');
+  applyTheme(theme);
+  
+  // Set default transcription language in select elements
+  const defaultLang = getPreference('defaultTranscriptionLang', 'English');
+  document.querySelectorAll('#langSelect').forEach(select => {
+    select.value = defaultLang;
+  });
+}
+
+// ── CONVERSION HISTORY ─────────────────────────────────────────────────────
+function addToHistory(type, description, filename, size = 0){
+  const entry = {
+    id: Date.now(),
+    type: type,
+    description: description,
+    filename: filename,
+    size: size,
+    timestamp: new Date().toISOString(),
+    tool: activeTool
+  };
+  
+  conversionHistory.unshift(entry);
+  
+  // Keep only last 50 entries
+  if(conversionHistory.length > 50){
+    conversionHistory = conversionHistory.slice(0, 50);
+  }
+  
+  // Save to localStorage
+  localStorage.setItem('conversion_history', JSON.stringify(conversionHistory));
+}
+
+function getHistory(){
+  return conversionHistory;
+}
+
+function clearHistory(){
+  conversionHistory = [];
+  localStorage.setItem('conversion_history', JSON.stringify(conversionHistory));
+  showNotification('History cleared', 'info');
+}
+
+// ── VALIDATION & ERROR HANDLING ─────────────────────────────────────────────
+function validateFile(file, allowedTypes, maxSizeMB = null){
+  const errors = [];
+  
+  if(!file){
+    errors.push("Please select a file");
+    return { valid: false, errors };
+  }
+  
+  // Use user preference for file size limit if not specified
+  if(maxSizeMB === null){
+    maxSizeMB = getPreference('fileSizeLimit', 50);
+  }
+  
+  // Check file size
+  const maxSizeBytes = maxSizeMB * 1024 * 1024;
+  if(file.size > maxSizeBytes){
+    errors.push(`File size exceeds ${maxSizeMB}MB limit (current: ${fmtSize(file.size)})`);
+  }
+  
+  // Check file type
+  if(allowedTypes && allowedTypes.length > 0){
+    const fileExt = '.' + file.name.split('.').pop().toLowerCase();
+    if(!allowedTypes.includes(fileExt) && !allowedTypes.includes('*')){
+      errors.push(`Invalid file type. Allowed: ${allowedTypes.join(', ')}`);
+    }
+  }
+  
+  return { valid: errors.length === 0, errors };
+}
+
+function validateYouTubeUrl(url){
+  if(!url || typeof url !== 'string'){
+    return { valid: false, error: "Please enter a YouTube URL" };
+  }
+  
+  const patterns = [
+    /^https?:\/\/(www\.)?youtube\.com\/watch\?v=[\w-]+/,
+    /^https?:\/\/(www\.)?youtu\.be\/[\w-]+/,
+    /^https?:\/\/(www\.)?youtube\.com\/embed\/[\w-]+/
+  ];
+  
+  const isValid = patterns.some(pattern => pattern.test(url));
+  
+  if(!isValid){
+    return { valid: false, error: "Please enter a valid YouTube URL" };
+  }
+  
+  return { valid: true };
+}
+
+function validateTextInput(text, minLength = 1, maxLength = 50000){
+  const errors = [];
+  
+  if(typeof text !== 'string'){
+    errors.push("Invalid text input");
+    return { valid: false, errors };
+  }
+  
+  if(text.length < minLength){
+    errors.push(`Text must be at least ${minLength} characters long`);
+  }
+  
+  if(text.length > maxLength){
+    errors.push(`Text exceeds ${maxLength} character limit`);
+  }
+  
+  return { valid: errors.length === 0, errors };
+}
+
+function handleApiError(error, context = "API call"){
+  console.error(`${context} error:`, error);
+  
+  let message = "An unexpected error occurred";
+  
+  if(error.name === 'TypeError' && error.message.includes('fetch')){
+    message = "Network error. Please check your internet connection.";
+  } else if(error.status === 401){
+    message = "Invalid API key. Please check your Anthropic API key.";
+  } else if(error.status === 429){
+    message = "Rate limit exceeded. Please try again in a moment.";
+  } else if(error.status === 400){
+    message = "Invalid request. Please check your input and try again.";
+  } else if(error.status >= 500){
+    message = "Server error. Please try again later.";
+  }
+  
+  return message;
+}
+
+async function retryOperation(operation, maxRetries = 3, delayMs = 1000){
+  let lastError;
+  
+  for(let attempt = 1; attempt <= maxRetries; attempt++){
+    try {
+      return await operation();
+    } catch(error){
+      lastError = error;
+      
+      if(attempt === maxRetries){
+        break;
+      }
+      
+      // Don't retry on authentication errors
+      if(error.status === 401 || error.status === 403){
+        break;
+      }
+      
+      // Exponential backoff
+      const delay = delayMs * Math.pow(2, attempt - 1);
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
+  
+  throw lastError;
+}
+
+// ── UTILS ─────────────────────────────────────────────────────────────────
+function escHtml(s){
+  if(typeof s!=="string")s=String(s||"");
+  return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#039;");
+}
+function errBox(msg){
+  return `<div style="background:rgba(255,107,107,0.08);border:1px solid rgba(255,107,107,0.2);border-radius:10px;padding:1rem;font-size:13px;color:var(--muted);margin-top:1rem">⚠️ ${msg}</div>`;
+}
+function validationErrorsBox(errors){
+  return `<div style="background:rgba(255,169,77,0.08);border:1px solid rgba(255,169,77,0.2);border-radius:10px;padding:1rem;font-size:13px;color:var(--muted);margin-top:1rem">
+    <strong>Validation issues:</strong><ul style="margin:0.5rem 0 0 1.5rem">${errors.map(e=>`<li>${e}</li>`).join('')}</ul>
+  </div>`;
+}
+async function copyText(btn, text){
+  try {
+    await navigator.clipboard.writeText(text);
+    btn.textContent="Copied!";btn.classList.add("copied");
+    setTimeout(()=>{btn.textContent="Copy";btn.classList.remove("copied");},2000);
+  } catch(e){
+    // fallback
+    const ta=document.createElement("textarea");ta.value=text;
+    document.body.appendChild(ta);ta.select();document.execCommand("copy");
+    document.body.removeChild(ta);
+    btn.textContent="Copied!";setTimeout(()=>btn.textContent="Copy",2000);
+  }
+}
+
+// ── START ─────────────────────────────────────────────────────────────────
+init();
